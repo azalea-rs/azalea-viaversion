@@ -39,13 +39,17 @@ azalea-viaversion = { git = "https://github.com/azalea-rs/azalea-viaversion" }
 
 ## Matrix/Discord
 
-If you'd like to chat about Azalea, you can join the Matrix space at [#azalea:matdoes.dev](https://matrix.to/#/#azalea:matdoes.dev) (recommended) or the Discord server at [discord.gg/FaRey6ytmC](https://discord.gg/FaRey6ytmC) (they're bridged so you don't need to join both).
+If you'd like to chat about Azalea, you can join the Matrix space at
+[#azalea:matdoes.dev](https://matrix.to/#/#azalea:matdoes.dev) (recommended) or
+the Discord server at [discord.gg/FaRey6ytmC](https://discord.gg/FaRey6ytmC)
+(they're bridged so you don't need to join both).
 
 ## How it works
 
-The plugin will automatically download ViaProxy to `~/.minecraft/azalea-viaversion`. It then starts up ViaProxy in the
-background and changes the connection address for the bots to the proxy. It also implements OpenAuthMod so it can keep
-using Azalea's normal auth mechanisms.
+The plugin will automatically download ViaProxy to `~/.minecraft/azalea-viaversion`.
+It then starts up ViaProxy in the background and changes the connection address
+for the bots to the proxy. It also implements OpenAuthMod so it can keep using
+Azalea's normal auth mechanisms.
 
 [Azalea]: https://github.com/azalea-rs/azalea
 [ViaProxy]: https://github.com/ViaVersion/ViaProxy

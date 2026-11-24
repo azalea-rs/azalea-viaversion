@@ -1,6 +1,8 @@
+pub mod java;
+
 use std::{collections::HashSet, io::Cursor, net::SocketAddr, path::Path, process::Stdio};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use azalea::{
     app::{App, Plugin, Startup, prelude::*},
     auth::sessionserver::{
@@ -22,7 +24,7 @@ use azalea::{
 };
 use futures_util::StreamExt;
 use kdam::{BarExt, tqdm};
-use lazy_regex::{regex_captures, regex_replace_all};
+use lazy_regex::regex_replace_all;
 use reqwest::IntoUrl;
 use semver::Version;
 use tokio::{
@@ -121,7 +123,10 @@ impl ViaVersionPlugin {
     }
 
     async fn start_with_self(self) -> Self {
-        let Some(java_version) = try_find_java_version().await.expect("Failed to parse") else {
+        let Some(java_version) = java::try_find_java_version()
+            .await
+            .expect("Failed to parse")
+        else {
             panic!(
                 "Java installation not found! Please download Java from {JAVA_DOWNLOAD_URL} or use your system's package manager."
             );
@@ -208,8 +213,8 @@ impl ViaVersionPlugin {
         let ResolvedAddr { server, .. } = swarm.address.read().clone();
         let ServerAddr { host, port } = server;
 
-        // sadly, the first part of the resolved address is unused as viaproxy will
-        // resolve it on its own more info: https://github.com/ViaVersion/ViaProxy/issues/338
+        // sadly, the first part of the resolved address is unused as viaproxy
+        // will resolve it on its own. more info: https://github.com/ViaVersion/ViaProxy/issues/338
         let data_after_null_byte = host.split_once('\x07').map(|(_, data)| data);
 
         let mut connection_host = format!(
@@ -255,24 +260,26 @@ impl ViaVersionPlugin {
                 continue;
             };
 
-            // extra check to make sure that we don't handle the packets after disconnect
+            // extra check to make sure that we don't handle the packets after
+            // disconnect
             if !**is_connection_alive {
                 warn!("Got an OpenAuthMod packet while the connection wasn't alive");
                 continue;
             }
 
-            // we use authed_entities in case we get two packets in the same Update
+            // we use authed_entities in case we get two packets in the same
+            // Update
             if viaversion_authed.is_some() || authed_entities.contains(&event.entity) {
-                // allowing the second packet could let servers to impersonate us, so preventing
-                // that is important
+                // allowing the second packet could let servers to impersonate
+                // us, so preventing that is important
                 warn!("The server sent us a second OpenAuthMod packet.");
                 continue;
             }
             commands.entity(event.entity).insert(ViaVersionAuthed);
             authed_entities.insert(event.entity);
 
-            // this makes it so azalea doesn't reply to the query so we can handle it
-            // ourselves
+            // this makes it so azalea doesn't reply to the query so we can
+            // handle it ourselves
             event.disabled = true;
 
             let Some(token) = account.access_token() else {
@@ -291,7 +298,8 @@ impl ViaVersionPlugin {
 
             let task_pool = IoTaskPool::get();
             let task = task_pool.spawn(async move {
-                // joining servers uses tokio, but we poll the task with `futures`
+                // joining servers uses tokio, but we poll the task with
+                // `futures`
                 let res = async_compat::Compat::new(async {
                     Some(
                         match join_with_server_id_hash(&client, &token, &uuid, &hash).await {
@@ -336,7 +344,8 @@ impl ViaVersionPlugin {
             };
 
             commands.trigger(SendLoginPacketEvent::new(entity, packet));
-            // inserting this is necessary to make azalea send the chat signing certs
+            // inserting this is necessary to make azalea send the chat signing
+            // certs
             commands
                 .entity(entity)
                 .insert(azalea::login::IsAuthenticated);
@@ -374,37 +383,6 @@ fn build_custom_query_answer(transaction_id: u32, success: bool) -> ServerboundC
         transaction_id,
         data: Some(vec![u8::from(success)].into()),
     }
-}
-
-/// Try to find the system's Java version.
-///
-/// This uses `-version` and `stderr`, because it's backwards compatible.
-///
-/// # Errors
-/// Will return `Err` if `Version::parse` fails.
-///
-/// # Options
-/// Will return `None` if java is not found.
-pub async fn try_find_java_version() -> Result<Option<Version>> {
-    Ok(match Command::new("java").arg("-version").output().await {
-        Err(_) => None, /* Java not found */
-        Ok(output) => {
-            let stderr = String::from_utf8(output.stderr).context("UTF-8")?;
-            Some(parse_java_version(&stderr)?)
-        }
-    })
-}
-
-fn parse_java_version(stderr: &str) -> Result<Version> {
-    // whole, first group, second group
-    let (_, major, mut minor_patch) =
-        regex_captures!(r"(\d+)(\.\d+\.\d+)?", stderr).context("Regex")?;
-    if minor_patch.is_empty() {
-        minor_patch = ".0.0";
-    }
-
-    let text = format!("{major}{minor_patch}");
-    Ok(Version::parse(&text)?)
 }
 
 /// Try to find a free port and return the socket address
@@ -455,39 +433,4 @@ where
     pb.refresh()?;
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_openjdk_ea() {
-        let stderr = "openjdk version \"24-ea\" 2025-03-18
-OpenJDK Runtime Environment (build 24-ea+29-3578)
-OpenJDK 64-Bit Server VM (build 24-ea+29-3578, mixed mode, sharing)"
-            .to_string();
-        let version = parse_java_version(&stderr).unwrap();
-        assert_eq!(version, Version::new(24, 0, 0));
-    }
-
-    #[test]
-    fn test_parse_openjdk_8() {
-        let stderr = "openjdk version \"1.8.0_432\"
-OpenJDK Runtime Environment (build 1.8.0_432-b05)
-OpenJDK 64-Bit Server VM (build 25.432-b05, mixed mode)"
-            .to_string();
-        let version = parse_java_version(&stderr).unwrap();
-        assert_eq!(version, Version::new(1, 8, 0));
-    }
-
-    #[test]
-    fn test_parse_openjdk_11() {
-        let stderr = "openjdk version \"11.0.25\" 2024-10-15
-OpenJDK Runtime Environment (build 11.0.25+9)
-OpenJDK 64-Bit Server VM (build 11.0.25+9, mixed mode)"
-            .to_string();
-        let version = parse_java_version(&stderr).unwrap();
-        assert_eq!(version, Version::new(11, 0, 25));
-    }
 }
