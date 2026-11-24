@@ -2,7 +2,6 @@ pub mod java;
 
 use std::{collections::HashSet, io::Cursor, net::SocketAddr, path::Path, process::Stdio};
 
-use anyhow::Result;
 use azalea::{
     app::{App, Plugin, Startup, prelude::*},
     auth::sessionserver::{
@@ -391,7 +390,7 @@ fn build_custom_query_answer(transaction_id: u32, success: bool) -> ServerboundC
 ///
 /// # Errors
 /// Will return `Err` if `TcpListener::bind` or `TcpListener::local_addr` fails.
-pub async fn try_find_free_addr() -> Result<SocketAddr> {
+pub async fn try_find_free_addr() -> eyre::Result<SocketAddr> {
     Ok(TcpListener::bind("127.0.0.1:0").await?.local_addr()?)
 }
 
@@ -399,7 +398,7 @@ pub async fn try_find_free_addr() -> Result<SocketAddr> {
 ///
 /// # Errors
 /// Will return `Err` if the file fails to download or save.
-pub async fn try_download_file<U, P>(url: U, dir: P, file: &str) -> Result<()>
+pub async fn try_download_file<U, P>(url: U, dir: P, file: &str) -> eyre::Result<()>
 where
     U: IntoUrl + Send + Sync,
     P: AsRef<Path> + Send + Sync,

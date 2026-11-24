@@ -1,4 +1,4 @@
-use anyhow::Context;
+use eyre::{Context, ContextCompat};
 use lazy_regex::regex_captures;
 use semver::Version;
 use tokio::process::Command;
@@ -12,7 +12,7 @@ use tokio::process::Command;
 ///
 /// # Options
 /// Will return `None` if java is not found.
-pub async fn try_find_java_version() -> anyhow::Result<Option<Version>> {
+pub async fn try_find_java_version() -> eyre::Result<Option<Version>> {
     Ok(match Command::new("java").arg("-version").output().await {
         Err(_) => None, /* Java not found */
         Ok(output) => {
@@ -22,7 +22,7 @@ pub async fn try_find_java_version() -> anyhow::Result<Option<Version>> {
     })
 }
 
-fn parse_java_version(stderr: &str) -> anyhow::Result<Version> {
+fn parse_java_version(stderr: &str) -> eyre::Result<Version> {
     // whole, first group, second group
     let (_, major, mut minor_patch) =
         regex_captures!(r"(\d+)(\.\d+\.\d+)?", stderr).context("Regex")?;

@@ -17,7 +17,7 @@ async fn main() -> AppExit {
 }
 
 /// A simple event handler that repeats chat messages sent by other players.
-async fn handle(bot: Client, event: Event, _: NoState) -> anyhow::Result<()> {
+async fn handle(bot: Client, event: Event, _: NoState) -> eyre::Result<()> {
     match event {
         Event::Chat(message) => {
             // Split the message into the sender and message content
