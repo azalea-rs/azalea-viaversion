@@ -49,16 +49,16 @@ pub struct ViaVersionPlugin {
 impl Plugin for ViaVersionPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.clone())
-            .add_systems(Startup, Self::handle_change_address)
+            .add_systems(Startup, handle_change_address)
             .add_systems(
                 Update,
                 (
-                    Self::handle_oauth.before(azalea::login::reply_to_custom_queries),
-                    Self::poll_all_oam_join_tasks,
-                    Self::warn_about_proxy
+                    handle_oauth.before(azalea::login::reply_to_custom_queries),
+                    poll_all_oam_join_tasks,
+                    warn_about_proxy
                         .after(azalea::auto_reconnect::rejoin_after_delay)
                         .before(azalea::join::handle_start_join_server_event),
-                    Self::handle_disconnect
+                    handle_disconnect
                         .after(azalea::disconnect::remove_components_from_disconnected_players),
                 ),
             );
@@ -206,166 +206,166 @@ impl ViaVersionPlugin {
 
         self
     }
+}
 
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn handle_change_address(plugin: Res<Self>, swarm: Res<Swarm>) {
-        let ResolvedAddr { server, .. } = swarm.address.read().clone();
-        let ServerAddr { host, port } = server;
+#[allow(clippy::needless_pass_by_value)]
+pub fn handle_change_address(plugin: Res<ViaVersionPlugin>, swarm: Res<Swarm>) {
+    let ResolvedAddr { server, .. } = swarm.address.read().clone();
+    let ServerAddr { host, port } = server;
 
-        // sadly, the first part of the resolved address is unused as viaproxy
-        // will resolve it on its own. more info: https://github.com/ViaVersion/ViaProxy/issues/338
-        let data_after_null_byte = host.split_once('\x07').map(|(_, data)| data);
+    // sadly, the first part of the resolved address is unused as viaproxy
+    // will resolve it on its own. more info: https://github.com/ViaVersion/ViaProxy/issues/338
+    let data_after_null_byte = host.split_once('\x07').map(|(_, data)| data);
 
-        let mut connection_host = format!(
-            "localhost\x07{host}:{port}\x07{version}",
-            version = plugin.mc_version
-        );
-        if let Some(data) = data_after_null_byte {
-            connection_host.push('\0');
-            connection_host.push_str(data);
+    let mut connection_host = format!(
+        "localhost\x07{host}:{port}\x07{version}",
+        version = plugin.mc_version
+    );
+    if let Some(data) = data_after_null_byte {
+        connection_host.push('\0');
+        connection_host.push_str(data);
+    }
+
+    *swarm.address.write() = ResolvedAddr {
+        server: ServerAddr {
+            port,
+            host: connection_host,
+        },
+        socket: plugin.bind_addr,
+    };
+
+    /* Must wait to be written until after reading above */
+}
+
+pub fn handle_oauth(
+    mut commands: Commands,
+    mut events: MessageMutator<ReceiveCustomQueryEvent>,
+    mut query: Query<(&Account, &IsConnectionAlive, Option<&ViaVersionAuthed>)>,
+) {
+    let mut authed_entities = HashSet::new();
+
+    for event in events.read() {
+        if event.packet.identifier.to_string().as_str() != "oam:join" {
+            continue;
         }
 
-        *swarm.address.write() = ResolvedAddr {
-            server: ServerAddr {
-                port,
-                host: connection_host,
-            },
-            socket: plugin.bind_addr,
+        let mut buf = Cursor::new(&*event.packet.data);
+        let Ok(hash) = String::azalea_read(Default::default(), &mut buf) else {
+            error!("Failed to read server id hash from the OpenAuthMod packet");
+            continue;
         };
 
-        /* Must wait to be written until after reading above */
-    }
+        let Ok((account, is_connection_alive, viaversion_authed)) = query.get_mut(event.entity)
+        else {
+            continue;
+        };
 
-    pub fn handle_oauth(
-        mut commands: Commands,
-        mut events: MessageMutator<ReceiveCustomQueryEvent>,
-        mut query: Query<(&Account, &IsConnectionAlive, Option<&ViaVersionAuthed>)>,
-    ) {
-        let mut authed_entities = HashSet::new();
+        // extra check to make sure that we don't handle the packets after
+        // disconnect
+        if !**is_connection_alive {
+            warn!("Got an OpenAuthMod packet while the connection wasn't alive");
+            continue;
+        }
 
-        for event in events.read() {
-            if event.packet.identifier.to_string().as_str() != "oam:join" {
-                continue;
-            }
+        // we use authed_entities in case we get two packets in the same
+        // Update
+        if viaversion_authed.is_some() || authed_entities.contains(&event.entity) {
+            // allowing the second packet could let servers to impersonate
+            // us, so preventing that is important
+            warn!("The server sent us a second OpenAuthMod packet.");
+            continue;
+        }
+        commands.entity(event.entity).insert(ViaVersionAuthed);
+        authed_entities.insert(event.entity);
 
-            let mut buf = Cursor::new(&*event.packet.data);
-            let Ok(hash) = String::azalea_read(&mut buf) else {
-                error!("Failed to read server id hash from the OpenAuthMod packet");
-                continue;
-            };
+        // this makes it so azalea doesn't reply to the query so we can
+        // handle it ourselves
+        event.disabled = true;
 
-            let Ok((account, is_connection_alive, viaversion_authed)) = query.get_mut(event.entity)
-            else {
-                continue;
-            };
+        let Some(token) = account.access_token() else {
+            warn!("The server tried to make us authenticate, but our account is offline-mode");
+            commands.trigger(SendLoginPacketEvent::new(
+                event.entity,
+                build_custom_query_answer(event.packet.transaction_id, true),
+            ));
+            continue;
+        };
 
-            // extra check to make sure that we don't handle the packets after
-            // disconnect
-            if !**is_connection_alive {
-                warn!("Got an OpenAuthMod packet while the connection wasn't alive");
-                continue;
-            }
+        let client = reqwest::Client::new();
+        let uuid = account.uuid();
+        let account = account.clone();
+        let transaction_id = event.packet.transaction_id;
 
-            // we use authed_entities in case we get two packets in the same
-            // Update
-            if viaversion_authed.is_some() || authed_entities.contains(&event.entity) {
-                // allowing the second packet could let servers to impersonate
-                // us, so preventing that is important
-                warn!("The server sent us a second OpenAuthMod packet.");
-                continue;
-            }
-            commands.entity(event.entity).insert(ViaVersionAuthed);
-            authed_entities.insert(event.entity);
-
-            // this makes it so azalea doesn't reply to the query so we can
-            // handle it ourselves
-            event.disabled = true;
-
-            let Some(token) = account.access_token() else {
-                warn!("The server tried to make us authenticate, but our account is offline-mode");
-                commands.trigger(SendLoginPacketEvent::new(
-                    event.entity,
-                    build_custom_query_answer(event.packet.transaction_id, true),
-                ));
-                continue;
-            };
-
-            let client = reqwest::Client::new();
-            let uuid = account.uuid();
-            let account = account.clone();
-            let transaction_id = event.packet.transaction_id;
-
-            let task_pool = IoTaskPool::get();
-            let task = task_pool.spawn(async move {
-                // joining servers uses tokio, but we poll the task with
-                // `futures`
-                let res = async_compat::Compat::new(async {
-                    Some(
-                        match join_with_server_id_hash(&client, &token, &uuid, &hash).await {
-                            Ok(()) => Ok(()), /* Successfully Authenticated */
-                            Err(InvalidSession | ForbiddenOperation) => {
-                                if let Err(error) = account.refresh().await {
-                                    error!("Failed to refresh account: {error}");
-                                    return None;
-                                }
-
-                                /* Retry after refreshing */
-                                join_with_server_id_hash(&client, &token, &uuid, &hash).await
+        let task_pool = IoTaskPool::get();
+        let task = task_pool.spawn(async move {
+            // joining servers uses tokio, but we poll the task with
+            // `futures`
+            let res = async_compat::Compat::new(async {
+                Some(
+                    match join_with_server_id_hash(&client, &token, &uuid, &hash).await {
+                        Ok(()) => Ok(()), /* Successfully Authenticated */
+                        Err(InvalidSession | ForbiddenOperation) => {
+                            if let Err(error) = account.refresh().await {
+                                error!("Failed to refresh account: {error}");
+                                return None;
                             }
-                            Err(error) => Err(error),
-                        },
-                    )
-                })
-                .await?;
 
-                Some(build_custom_query_answer(transaction_id, res.is_ok()))
-            });
-            commands
-                .entity(event.entity)
-                .insert(OpenAuthModJoinTask(task));
-        }
+                            /* Retry after refreshing */
+                            join_with_server_id_hash(&client, &token, &uuid, &hash).await
+                        }
+                        Err(error) => Err(error),
+                    },
+                )
+            })
+            .await?;
+
+            Some(build_custom_query_answer(transaction_id, res.is_ok()))
+        });
+        commands
+            .entity(event.entity)
+            .insert(OpenAuthModJoinTask(task));
     }
+}
 
-    fn poll_all_oam_join_tasks(
-        mut commands: Commands,
-        mut tasks: Query<(Entity, &mut OpenAuthModJoinTask)>,
-    ) {
-        for (entity, mut task) in tasks.iter_mut() {
-            let Some(res) = future::block_on(future::poll_once(&mut task.0)) else {
-                continue;
-            };
+fn poll_all_oam_join_tasks(
+    mut commands: Commands,
+    mut tasks: Query<(Entity, &mut OpenAuthModJoinTask)>,
+) {
+    for (entity, mut task) in tasks.iter_mut() {
+        let Some(res) = future::block_on(future::poll_once(&mut task.0)) else {
+            continue;
+        };
 
-            commands.entity(entity).remove::<OpenAuthModJoinTask>();
+        commands.entity(entity).remove::<OpenAuthModJoinTask>();
 
-            let Some(packet) = res else {
-                error!("Failed to do Mojang auth for openauthmod, not sending response");
-                continue;
-            };
+        let Some(packet) = res else {
+            error!("Failed to do Mojang auth for openauthmod, not sending response");
+            continue;
+        };
 
-            commands.trigger(SendLoginPacketEvent::new(entity, packet));
-            // inserting this is necessary to make azalea send the chat signing
-            // certs
-            commands
-                .entity(entity)
-                .insert(azalea::login::IsAuthenticated);
-        }
+        commands.trigger(SendLoginPacketEvent::new(entity, packet));
+        // inserting this is necessary to make azalea send the chat signing
+        // certs
+        commands
+            .entity(entity)
+            .insert(azalea::login::IsAuthenticated);
     }
+}
 
-    fn warn_about_proxy(mut events: MessageMutator<StartJoinServerEvent>) {
-        for event in events.read() {
-            if event.connect_opts.server_proxy.is_some() {
-                warn!(
-                    "You are using JoinOpts::proxy and ViaVersionPlugin at the same time, which is not a supported configuration. \
+fn warn_about_proxy(mut events: MessageMutator<StartJoinServerEvent>) {
+    for event in events.read() {
+        if event.connect_opts.server_proxy.is_some() {
+            warn!(
+                "You are using JoinOpts::proxy and ViaVersionPlugin at the same time, which is not a supported configuration. \
                     Please set your proxy with `ViaVersionPlugin::start_with_proxy` instead."
-                );
-            }
+            );
         }
     }
+}
 
-    fn handle_disconnect(mut commands: Commands, mut messages: MessageReader<DisconnectEvent>) {
-        for message in messages.read() {
-            commands.entity(message.entity).remove::<ViaVersionAuthed>();
-        }
+fn handle_disconnect(mut commands: Commands, mut messages: MessageReader<DisconnectEvent>) {
+    for message in messages.read() {
+        commands.entity(message.entity).remove::<ViaVersionAuthed>();
     }
 }
 
